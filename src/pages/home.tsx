@@ -35,8 +35,8 @@ import { MarkdownText } from "@/components/markdown-text";
 import {
   newNoteId,
   selectNav,
+  selectSolutions,
   slugify,
-  SOLUTIONS,
   stamp,
   useSite,
   type NavEntry,
@@ -83,12 +83,23 @@ const pathOf = (notes: Note[], id: string | null): string[] => {
   return out;
 };
 
-const CATEGORY_TONE: Record<Solution["category"], { badge: string; stroke: string; dot: string; label: string }> = {
+type Tone = { badge: string; stroke: string; dot: string; label: string };
+
+const CATEGORY_TONE: Record<string, Tone> = {
   evt: { badge: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200", stroke: "stroke-amber-600 dark:stroke-amber-400", dot: "border-amber-600 dark:border-amber-400", label: "Event Logs" },
   logparse: { badge: "bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-200", stroke: "stroke-sky-600 dark:stroke-sky-400", dot: "border-sky-600 dark:border-sky-400", label: "Log Parsing" },
   powershell: { badge: "bg-indigo-100 text-indigo-900 dark:bg-indigo-950 dark:text-indigo-200", stroke: "stroke-indigo-600 dark:stroke-indigo-400", dot: "border-indigo-600 dark:border-indigo-400", label: "PowerShell" },
   python: { badge: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200", stroke: "stroke-emerald-600 dark:stroke-emerald-400", dot: "border-emerald-600 dark:border-emerald-400", label: "Python Diagrams" },
 };
+
+/** Sub-pages added later under Solutions get a neutral tone and their own label. */
+const toneFor = (sol: Solution, label?: string): Tone =>
+  CATEGORY_TONE[sol.category] ?? {
+    badge: "bg-muted text-foreground",
+    stroke: "stroke-foreground/60",
+    dot: "border-foreground/60",
+    label: label ?? sol.category,
+  };
 
 /* ============================ site map ============================ */
 
@@ -620,8 +631,7 @@ function FolderView({ folder, notes, onRename, onDelete, onNew }: { folder: Note
 
 /* ============================ solutions ============================ */
 
-function FlowGlyph({ sol }: { sol: Solution }) {
-  const tone = CATEGORY_TONE[sol.category];
+function FlowGlyph({ sol, tone }: { sol: Solution; tone: Tone }) {
   return (
     <figure className="relative">
       <svg
@@ -645,8 +655,8 @@ function FlowGlyph({ sol }: { sol: Solution }) {
   );
 }
 
-function SolutionCard({ sol, open, onToggle }: { sol: Solution; open: boolean; onToggle: () => void }) {
-  const tone = CATEGORY_TONE[sol.category];
+function SolutionCard({ sol, label, open, onToggle }: { sol: Solution; label?: string; open: boolean; onToggle: () => void }) {
+  const tone = toneFor(sol, label);
   const copy = async (code: string) => {
     try {
       await navigator.clipboard.writeText(code);
@@ -668,7 +678,7 @@ function SolutionCard({ sol, open, onToggle }: { sol: Solution; open: boolean; o
       <h3 className="mt-3 font-serif text-lg leading-snug font-semibold">{sol.title}</h3>
       <p className="mt-1 text-sm text-foreground/80">{sol.summary}</p>
       <div className="mt-3">
-        <FlowGlyph sol={sol} />
+        <FlowGlyph sol={sol} tone={tone} />
       </div>
       <div className="mt-2 flex flex-wrap gap-1">
         {sol.tags.map((t) => (
@@ -720,17 +730,19 @@ function SolutionsSection({ tab }: { tab: NavEntry }) {
   const focus = useSite((s) => s.focus);
   const [filter, setFilter] = useState<string>("all");
   const [openId, setOpenId] = useState<string | null>(null);
+  const db = useSite((s) => s.db);
+  const solutions = useMemo(() => selectSolutions(db).filter((s) => tab.subpages.some((x) => x.id === s.subpage_id)), [db, tab.subpages]);
 
   useEffect(() => {
     if (focus?.tab === tab.slug) setFilter(focus.sub ?? "all");
   }, [focus, tab.slug]);
 
-  const shown = filter === "all" ? SOLUTIONS : SOLUTIONS.filter((s) => s.category === filter);
+  const shown = filter === "all" ? solutions : solutions.filter((s) => s.category === filter);
   const activeLabel = tab.subpages.find((s) => s.slug === filter)?.label;
 
   return (
     <section id={`tab-${tab.slug}`} tabIndex={-1} className="scroll-mt-20 outline-none" aria-labelledby="sol-h">
-      <SectionHead index={tab.sort_order} id="sol-h" title={tab.label} fact={`${shown.length} of ${SOLUTIONS.length} workflows${activeLabel ? ` · ${activeLabel}` : ""}`} />
+      <SectionHead index={tab.sort_order} id="sol-h" title={tab.label} fact={`${shown.length} of ${solutions.length} workflows${activeLabel ? ` · ${activeLabel}` : ""}`} />
       <div className="mb-4 flex flex-wrap gap-1.5" role="group" aria-label="Filter workflows">
         {[{ slug: "all", label: "All" }, ...tab.subpages].map((s) => (
           <Button key={s.slug} size="sm" variant={filter === s.slug ? "default" : "outline"} aria-pressed={filter === s.slug} onClick={() => setFilter(s.slug)} className="rounded-full">
@@ -743,7 +755,7 @@ function SolutionsSection({ tab }: { tab: NavEntry }) {
       ) : (
         <motion.div layout className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {shown.map((s) => (
-            <SolutionCard key={s.id} sol={s} open={openId === s.id} onToggle={() => setOpenId((o) => (o === s.id ? null : s.id))} />
+            <SolutionCard key={s.id} sol={s} label={tab.subpages.find((x) => x.id === s.subpage_id)?.label} open={openId === s.id} onToggle={() => setOpenId((o) => (o === s.id ? null : s.id))} />
           ))}
         </motion.div>
       )}
@@ -829,6 +841,7 @@ export function HomePage() {
   const goTo = useSite((s) => s.goTo);
   const nav = useMemo(() => selectNav(db), [db]);
   const noteCount = db.note.filter((x) => !x.is_folder).length;
+  const solutionCount = useMemo(() => selectSolutions(db).length, [db]);
 
   return (
     <div className="tw-paper min-h-full">
@@ -850,7 +863,7 @@ export function HomePage() {
               </div>
               <div>
                 <dt className="text-foreground/70">workflows</dt>
-                <dd className="text-lg font-semibold">{SOLUTIONS.length}</dd>
+                <dd className="text-lg font-semibold">{solutionCount}</dd>
               </div>
             </dl>
             <div className="flex flex-wrap gap-2">
