@@ -21,6 +21,7 @@ import {
   FolderPlus,
   GripVertical,
   HardDrive,
+  Pencil,
   Plus,
   Trash2,
   Upload,
@@ -32,16 +33,22 @@ import { Textarea } from "@/components/ui/textarea";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { MarkdownText } from "@/components/markdown-text";
+import { SolutionForm } from "@/components/solution-form";
+import { useConfirm } from "@/hooks/use-confirm";
 import {
+  deleteSolution,
+  insertSolution,
   newNoteId,
   selectNav,
+  selectSolutions,
   slugify,
-  SOLUTIONS,
   stamp,
   useSite,
   type NavEntry,
   type Note,
   type Solution,
+  type SolutionInput,
+  updateSolution,
 } from "@/data/site";
 
 /* ============================ helpers ============================ */
@@ -83,12 +90,23 @@ const pathOf = (notes: Note[], id: string | null): string[] => {
   return out;
 };
 
-const CATEGORY_TONE: Record<Solution["category"], { badge: string; stroke: string; dot: string; label: string }> = {
+type Tone = { badge: string; stroke: string; dot: string; label: string };
+
+const CATEGORY_TONE: Record<string, Tone> = {
   evt: { badge: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200", stroke: "stroke-amber-600 dark:stroke-amber-400", dot: "border-amber-600 dark:border-amber-400", label: "Event Logs" },
   logparse: { badge: "bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-200", stroke: "stroke-sky-600 dark:stroke-sky-400", dot: "border-sky-600 dark:border-sky-400", label: "Log Parsing" },
   powershell: { badge: "bg-indigo-100 text-indigo-900 dark:bg-indigo-950 dark:text-indigo-200", stroke: "stroke-indigo-600 dark:stroke-indigo-400", dot: "border-indigo-600 dark:border-indigo-400", label: "PowerShell" },
   python: { badge: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200", stroke: "stroke-emerald-600 dark:stroke-emerald-400", dot: "border-emerald-600 dark:border-emerald-400", label: "Python Diagrams" },
 };
+
+/** Sub-pages added later under Solutions get a neutral tone and their own label. */
+const toneFor = (sol: Solution, label?: string): Tone =>
+  CATEGORY_TONE[sol.category] ?? {
+    badge: "bg-muted text-foreground",
+    stroke: "stroke-foreground/60",
+    dot: "border-foreground/60",
+    label: label ?? sol.category,
+  };
 
 /* ============================ site map ============================ */
 
@@ -620,8 +638,7 @@ function FolderView({ folder, notes, onRename, onDelete, onNew }: { folder: Note
 
 /* ============================ solutions ============================ */
 
-function FlowGlyph({ sol }: { sol: Solution }) {
-  const tone = CATEGORY_TONE[sol.category];
+function FlowGlyph({ sol, tone }: { sol: Solution; tone: Tone }) {
   return (
     <figure className="relative">
       <svg
@@ -645,8 +662,22 @@ function FlowGlyph({ sol }: { sol: Solution }) {
   );
 }
 
-function SolutionCard({ sol, open, onToggle }: { sol: Solution; open: boolean; onToggle: () => void }) {
-  const tone = CATEGORY_TONE[sol.category];
+function SolutionCard({
+  sol,
+  label,
+  open,
+  onToggle,
+  onEdit,
+  onDelete,
+}: {
+  sol: Solution;
+  label?: string;
+  open: boolean;
+  onToggle: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const tone = toneFor(sol, label);
   const copy = async (code: string) => {
     try {
       await navigator.clipboard.writeText(code);
@@ -663,12 +694,20 @@ function SolutionCard({ sol, open, onToggle }: { sol: Solution; open: boolean; o
     >
       <div className="flex items-start justify-between gap-2">
         <span className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-medium ${tone.badge}`}>{tone.label}</span>
-        <span className="font-mono text-[11px] text-muted-foreground">{sol.steps.length} steps</span>
+        <div className="flex items-center gap-0.5">
+          <span className="mr-1 font-mono text-[11px] text-muted-foreground">{sol.steps.length} steps</span>
+          <Button variant="ghost" size="icon-xs" aria-label={`Edit ${sol.title}`} onClick={onEdit}>
+            <Pencil aria-hidden="true" />
+          </Button>
+          <Button variant="ghost" size="icon-xs" aria-label={`Delete ${sol.title}`} onClick={onDelete}>
+            <Trash2 aria-hidden="true" />
+          </Button>
+        </div>
       </div>
       <h3 className="mt-3 font-serif text-lg leading-snug font-semibold">{sol.title}</h3>
       <p className="mt-1 text-sm text-foreground/80">{sol.summary}</p>
       <div className="mt-3">
-        <FlowGlyph sol={sol} />
+        <FlowGlyph sol={sol} tone={tone} />
       </div>
       <div className="mt-2 flex flex-wrap gap-1">
         {sol.tags.map((t) => (
@@ -690,7 +729,7 @@ function SolutionCard({ sol, open, onToggle }: { sol: Solution; open: boolean; o
             className="mt-2 space-y-3 overflow-hidden border-l-2 border-border pl-4"
           >
             {sol.steps.map((s, i) => (
-              <li key={s.title} className="relative">
+              <li key={i} className="relative">
                 <span className="absolute -left-[23px] top-0.5 grid size-3.5 place-items-center rounded-full border-2 border-primary bg-card" aria-hidden="true" />
                 <p className="text-sm font-medium">
                   <span className="mr-2 font-mono text-xs text-muted-foreground">{String(i + 1).padStart(2, "0")}</span>
@@ -720,17 +759,71 @@ function SolutionsSection({ tab }: { tab: NavEntry }) {
   const focus = useSite((s) => s.focus);
   const [filter, setFilter] = useState<string>("all");
   const [openId, setOpenId] = useState<string | null>(null);
+  const db = useSite((s) => s.db);
+  const solutions = useMemo(() => selectSolutions(db).filter((s) => tab.subpages.some((x) => x.id === s.subpage_id)), [db, tab.subpages]);
 
   useEffect(() => {
     if (focus?.tab === tab.slug) setFilter(focus.sub ?? "all");
   }, [focus, tab.slug]);
 
-  const shown = filter === "all" ? SOLUTIONS : SOLUTIONS.filter((s) => s.category === filter);
+  const shown = filter === "all" ? solutions : solutions.filter((s) => s.category === filter);
   const activeLabel = tab.subpages.find((s) => s.slug === filter)?.label;
+
+  const mutate = useSite((s) => s.mutate);
+  const confirm = useConfirm();
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<Solution | null>(null);
+  const defaultSubpageId = tab.subpages.find((s) => s.slug === filter)?.id ?? tab.subpages[0]?.id ?? 0;
+
+  const openNew = () => {
+    setEditing(null);
+    setFormOpen(true);
+  };
+  const openEdit = (sol: Solution) => {
+    setEditing(sol);
+    setFormOpen(true);
+  };
+  const save = (input: SolutionInput) => {
+    const label = tab.subpages.find((s) => s.id === input.subpage_id)?.label;
+    if (editing) {
+      const id = editing.id;
+      mutate((d) => updateSolution(d, id, input));
+      setOpenId(id);
+      toast.success(`Saved ${input.title.trim()}`);
+    } else {
+      let id = "";
+      mutate((d) => {
+        const r = insertSolution(d, input);
+        id = r.id;
+        return r.db;
+      });
+      setOpenId(id);
+      toast.success(`Created ${input.title.trim()}${label ? ` in ${label}` : ""}`);
+    }
+    const slug = tab.subpages.find((s) => s.id === input.subpage_id)?.slug;
+    if (filter !== "all" && slug && slug !== filter) setFilter(slug);
+    setFormOpen(false);
+  };
+  const remove = async (sol: Solution) => {
+    const ok = await confirm({
+      title: `Delete ${sol.title}?`,
+      description: `This removes the workflow and its ${sol.steps.length} step${sol.steps.length === 1 ? "" : "s"}.`,
+      confirmLabel: "Delete",
+      destructive: true,
+    });
+    if (!ok) return;
+    mutate((d) => deleteSolution(d, sol.id));
+    toast.success(`Deleted ${sol.title}`);
+  };
 
   return (
     <section id={`tab-${tab.slug}`} tabIndex={-1} className="scroll-mt-20 outline-none" aria-labelledby="sol-h">
-      <SectionHead index={tab.sort_order} id="sol-h" title={tab.label} fact={`${shown.length} of ${SOLUTIONS.length} workflows${activeLabel ? ` · ${activeLabel}` : ""}`} />
+      <SectionHead index={tab.sort_order} id="sol-h" title={tab.label} fact={`${shown.length} of ${solutions.length} workflows${activeLabel ? ` · ${activeLabel}` : ""}`}>
+        <Button size="sm" className="gap-1.5" onClick={openNew} disabled={tab.subpages.length === 0} title={tab.subpages.length === 0 ? "Add a sub-page to this tab first" : undefined}>
+          <Plus aria-hidden="true" />
+          New workflow
+        </Button>
+      </SectionHead>
       <div className="mb-4 flex flex-wrap gap-1.5" role="group" aria-label="Filter workflows">
         {[{ slug: "all", label: "All" }, ...tab.subpages].map((s) => (
           <Button key={s.slug} size="sm" variant={filter === s.slug ? "default" : "outline"} aria-pressed={filter === s.slug} onClick={() => setFilter(s.slug)} className="rounded-full">
@@ -743,10 +836,26 @@ function SolutionsSection({ tab }: { tab: NavEntry }) {
       ) : (
         <motion.div layout className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {shown.map((s) => (
-            <SolutionCard key={s.id} sol={s} open={openId === s.id} onToggle={() => setOpenId((o) => (o === s.id ? null : s.id))} />
+            <SolutionCard
+              key={s.id}
+              sol={s}
+              label={tab.subpages.find((x) => x.id === s.subpage_id)?.label}
+              open={openId === s.id}
+              onToggle={() => setOpenId((o) => (o === s.id ? null : s.id))}
+              onEdit={() => openEdit(s)}
+              onDelete={() => void remove(s)}
+            />
           ))}
         </motion.div>
       )}
+      <SolutionForm
+        open={formOpen}
+        onOpenChange={setFormOpen}
+        solution={editing}
+        subpages={tab.subpages}
+        defaultSubpageId={defaultSubpageId}
+        onSubmit={save}
+      />
     </section>
   );
 }
@@ -829,6 +938,7 @@ export function HomePage() {
   const goTo = useSite((s) => s.goTo);
   const nav = useMemo(() => selectNav(db), [db]);
   const noteCount = db.note.filter((x) => !x.is_folder).length;
+  const solutionCount = useMemo(() => selectSolutions(db).length, [db]);
 
   return (
     <div className="tw-paper min-h-full">
@@ -850,7 +960,7 @@ export function HomePage() {
               </div>
               <div>
                 <dt className="text-foreground/70">workflows</dt>
-                <dd className="text-lg font-semibold">{SOLUTIONS.length}</dd>
+                <dd className="text-lg font-semibold">{solutionCount}</dd>
               </div>
             </dl>
             <div className="flex flex-wrap gap-2">

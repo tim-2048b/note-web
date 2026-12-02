@@ -167,7 +167,7 @@ function SiteTables() {
         <SheetHeader>
           <SheetTitle className="font-serif text-xl">Site tables</SheetTitle>
           <SheetDescription className="font-mono text-xs">
-            nav_tab · {db.nav_tab.length} rows — nav_subpage · {db.nav_subpage.length} rows
+            nav_tab · {db.nav_tab.length} rows — nav_subpage · {db.nav_subpage.length} rows — solution · {db.solution.length} rows
           </SheetDescription>
         </SheetHeader>
 
@@ -220,19 +220,33 @@ function SiteTables() {
                   )}
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-7">
-                  {t.subpages.map((s) => (
-                    <span key={s.id} className="inline-flex items-center gap-1 rounded-md border border-border bg-muted px-2 py-0.5 text-xs">
-                      {s.label}
-                      <button
-                        type="button"
-                        aria-label={`Remove subpage ${s.label}`}
-                        className="rounded-sm px-0.5 text-foreground/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                        onClick={() => mutate((d) => ({ ...d, nav_subpage: d.nav_subpage.filter((x) => x.id !== s.id) }))}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
+                  {t.subpages.map((s) => {
+                    // solution.subpage_id is ON DELETE RESTRICT: a sub-page with workflows filed under it stays.
+                    const filed = db.solution.filter((x) => x.subpage_id === s.id).length;
+                    return (
+                      <span key={s.id} className="inline-flex items-center gap-1 rounded-md border border-border bg-muted px-2 py-0.5 text-xs">
+                        {s.label}
+                        {filed > 0 ? (
+                          <span className="px-0.5 font-mono text-foreground/70" title={`${filed} workflow${filed === 1 ? "" : "s"} filed here; move or delete them first`}>
+                            {filed}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={`Remove subpage ${s.label}`}
+                            className="rounded-sm px-0.5 text-foreground/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                            onClick={() =>
+                              mutate((d) =>
+                                d.solution.some((x) => x.subpage_id === s.id) ? d : { ...d, nav_subpage: d.nav_subpage.filter((x) => x.id !== s.id) },
+                              )
+                            }
+                          >
+                            ×
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
                   <form
                     className="flex items-center gap-1"
                     onSubmit={(e) => {
