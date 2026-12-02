@@ -21,6 +21,7 @@ import {
   FolderPlus,
   GripVertical,
   HardDrive,
+  Pencil,
   Plus,
   Trash2,
   Upload,
@@ -32,7 +33,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { MarkdownText } from "@/components/markdown-text";
+import { SolutionForm } from "@/components/solution-form";
+import { useConfirm } from "@/hooks/use-confirm";
 import {
+  deleteSolution,
+  insertSolution,
   newNoteId,
   selectNav,
   selectSolutions,
@@ -42,6 +47,8 @@ import {
   type NavEntry,
   type Note,
   type Solution,
+  type SolutionInput,
+  updateSolution,
 } from "@/data/site";
 
 /* ============================ helpers ============================ */
@@ -655,7 +662,21 @@ function FlowGlyph({ sol, tone }: { sol: Solution; tone: Tone }) {
   );
 }
 
-function SolutionCard({ sol, label, open, onToggle }: { sol: Solution; label?: string; open: boolean; onToggle: () => void }) {
+function SolutionCard({
+  sol,
+  label,
+  open,
+  onToggle,
+  onEdit,
+  onDelete,
+}: {
+  sol: Solution;
+  label?: string;
+  open: boolean;
+  onToggle: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
   const tone = toneFor(sol, label);
   const copy = async (code: string) => {
     try {
@@ -673,7 +694,15 @@ function SolutionCard({ sol, label, open, onToggle }: { sol: Solution; label?: s
     >
       <div className="flex items-start justify-between gap-2">
         <span className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-medium ${tone.badge}`}>{tone.label}</span>
-        <span className="font-mono text-[11px] text-muted-foreground">{sol.steps.length} steps</span>
+        <div className="flex items-center gap-0.5">
+          <span className="mr-1 font-mono text-[11px] text-muted-foreground">{sol.steps.length} steps</span>
+          <Button variant="ghost" size="icon-xs" aria-label={`Edit ${sol.title}`} onClick={onEdit}>
+            <Pencil aria-hidden="true" />
+          </Button>
+          <Button variant="ghost" size="icon-xs" aria-label={`Delete ${sol.title}`} onClick={onDelete}>
+            <Trash2 aria-hidden="true" />
+          </Button>
+        </div>
       </div>
       <h3 className="mt-3 font-serif text-lg leading-snug font-semibold">{sol.title}</h3>
       <p className="mt-1 text-sm text-foreground/80">{sol.summary}</p>
@@ -700,7 +729,7 @@ function SolutionCard({ sol, label, open, onToggle }: { sol: Solution; label?: s
             className="mt-2 space-y-3 overflow-hidden border-l-2 border-border pl-4"
           >
             {sol.steps.map((s, i) => (
-              <li key={s.title} className="relative">
+              <li key={i} className="relative">
                 <span className="absolute -left-[23px] top-0.5 grid size-3.5 place-items-center rounded-full border-2 border-primary bg-card" aria-hidden="true" />
                 <p className="text-sm font-medium">
                   <span className="mr-2 font-mono text-xs text-muted-foreground">{String(i + 1).padStart(2, "0")}</span>
@@ -740,9 +769,61 @@ function SolutionsSection({ tab }: { tab: NavEntry }) {
   const shown = filter === "all" ? solutions : solutions.filter((s) => s.category === filter);
   const activeLabel = tab.subpages.find((s) => s.slug === filter)?.label;
 
+  const mutate = useSite((s) => s.mutate);
+  const confirm = useConfirm();
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<Solution | null>(null);
+  const defaultSubpageId = tab.subpages.find((s) => s.slug === filter)?.id ?? tab.subpages[0]?.id ?? 0;
+
+  const openNew = () => {
+    setEditing(null);
+    setFormOpen(true);
+  };
+  const openEdit = (sol: Solution) => {
+    setEditing(sol);
+    setFormOpen(true);
+  };
+  const save = (input: SolutionInput) => {
+    const label = tab.subpages.find((s) => s.id === input.subpage_id)?.label;
+    if (editing) {
+      const id = editing.id;
+      mutate((d) => updateSolution(d, id, input));
+      setOpenId(id);
+      toast.success(`Saved ${input.title.trim()}`);
+    } else {
+      let id = "";
+      mutate((d) => {
+        const r = insertSolution(d, input);
+        id = r.id;
+        return r.db;
+      });
+      setOpenId(id);
+      toast.success(`Created ${input.title.trim()}${label ? ` in ${label}` : ""}`);
+    }
+    const slug = tab.subpages.find((s) => s.id === input.subpage_id)?.slug;
+    if (filter !== "all" && slug && slug !== filter) setFilter(slug);
+    setFormOpen(false);
+  };
+  const remove = async (sol: Solution) => {
+    const ok = await confirm({
+      title: `Delete ${sol.title}?`,
+      description: `This removes the workflow and its ${sol.steps.length} step${sol.steps.length === 1 ? "" : "s"}.`,
+      confirmLabel: "Delete",
+      destructive: true,
+    });
+    if (!ok) return;
+    mutate((d) => deleteSolution(d, sol.id));
+    toast.success(`Deleted ${sol.title}`);
+  };
+
   return (
     <section id={`tab-${tab.slug}`} tabIndex={-1} className="scroll-mt-20 outline-none" aria-labelledby="sol-h">
-      <SectionHead index={tab.sort_order} id="sol-h" title={tab.label} fact={`${shown.length} of ${solutions.length} workflows${activeLabel ? ` · ${activeLabel}` : ""}`} />
+      <SectionHead index={tab.sort_order} id="sol-h" title={tab.label} fact={`${shown.length} of ${solutions.length} workflows${activeLabel ? ` · ${activeLabel}` : ""}`}>
+        <Button size="sm" className="gap-1.5" onClick={openNew} disabled={tab.subpages.length === 0} title={tab.subpages.length === 0 ? "Add a sub-page to this tab first" : undefined}>
+          <Plus aria-hidden="true" />
+          New workflow
+        </Button>
+      </SectionHead>
       <div className="mb-4 flex flex-wrap gap-1.5" role="group" aria-label="Filter workflows">
         {[{ slug: "all", label: "All" }, ...tab.subpages].map((s) => (
           <Button key={s.slug} size="sm" variant={filter === s.slug ? "default" : "outline"} aria-pressed={filter === s.slug} onClick={() => setFilter(s.slug)} className="rounded-full">
@@ -755,10 +836,26 @@ function SolutionsSection({ tab }: { tab: NavEntry }) {
       ) : (
         <motion.div layout className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {shown.map((s) => (
-            <SolutionCard key={s.id} sol={s} label={tab.subpages.find((x) => x.id === s.subpage_id)?.label} open={openId === s.id} onToggle={() => setOpenId((o) => (o === s.id ? null : s.id))} />
+            <SolutionCard
+              key={s.id}
+              sol={s}
+              label={tab.subpages.find((x) => x.id === s.subpage_id)?.label}
+              open={openId === s.id}
+              onToggle={() => setOpenId((o) => (o === s.id ? null : s.id))}
+              onEdit={() => openEdit(s)}
+              onDelete={() => void remove(s)}
+            />
           ))}
         </motion.div>
       )}
+      <SolutionForm
+        open={formOpen}
+        onOpenChange={setFormOpen}
+        solution={editing}
+        subpages={tab.subpages}
+        defaultSubpageId={defaultSubpageId}
+        onSubmit={save}
+      />
     </section>
   );
 }

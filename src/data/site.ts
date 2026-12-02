@@ -572,6 +572,82 @@ export function selectSolutions(db: DbPayload): Solution[] {
     }));
 }
 
+/* ---------------------- solution writes --------------------------- */
+
+/** What the create / edit form submits. Steps are in display order. */
+export interface SolutionInput {
+  subpage_id: number;
+  title: string;
+  summary: string;
+  tags: string[];
+  steps: SolutionStep[];
+}
+
+const stepRows = (solution_id: string, steps: SolutionStep[]): SolutionStepRow[] =>
+  steps.map((st, i) => {
+    const code = st.code?.trim() ? st.code : null;
+    return {
+      solution_id,
+      position: i + 1,
+      title: st.title.trim(),
+      detail: st.detail.trim(),
+      code,
+      // CHECK (code IS NOT NULL OR lang IS NULL)
+      lang: code && st.lang?.trim() ? st.lang.trim() : null,
+    };
+  });
+
+const uniqueSolutionId = (db: DbPayload, title: string) => {
+  const base = slugify(title);
+  let id = base;
+  for (let k = 2; db.solution.some((x) => x.id === id); k++) id = `${base}-${k}`;
+  return id;
+};
+
+/** INSERT a solution and its steps; returns the new payload and id. */
+export function insertSolution(db: DbPayload, input: SolutionInput): { db: DbPayload; id: string } {
+  const id = uniqueSolutionId(db, input.title);
+  const siblings = db.solution.filter((x) => x.subpage_id === input.subpage_id);
+  const row: SolutionRow = {
+    id,
+    subpage_id: input.subpage_id,
+    title: input.title.trim(),
+    summary: input.summary.trim(),
+    tags: input.tags,
+    sort_order: siblings.reduce((m, x) => Math.max(m, x.sort_order), 0) + 1,
+    updated_at: now(),
+  };
+  return { db: { ...db, solution: [...db.solution, row], solution_step: [...db.solution_step, ...stepRows(id, input.steps)] }, id };
+}
+
+/** UPDATE a solution and replace its steps. A missing id leaves the payload as is. */
+export function updateSolution(db: DbPayload, id: string, input: SolutionInput): DbPayload {
+  const cur = db.solution.find((x) => x.id === id);
+  if (!cur) return db;
+  const moved = cur.subpage_id !== input.subpage_id;
+  const row: SolutionRow = {
+    ...cur,
+    subpage_id: input.subpage_id,
+    title: input.title.trim(),
+    summary: input.summary.trim(),
+    tags: input.tags,
+    sort_order: moved
+      ? db.solution.filter((x) => x.subpage_id === input.subpage_id).reduce((m, x) => Math.max(m, x.sort_order), 0) + 1
+      : cur.sort_order,
+    updated_at: now(),
+  };
+  return {
+    ...db,
+    solution: db.solution.map((x) => (x.id === id ? row : x)),
+    solution_step: [...db.solution_step.filter((x) => x.solution_id !== id), ...stepRows(id, input.steps)],
+  };
+}
+
+/** DELETE a solution; its steps go with it (ON DELETE CASCADE). */
+export function deleteSolution(db: DbPayload, id: string): DbPayload {
+  return { ...db, solution: db.solution.filter((x) => x.id !== id), solution_step: db.solution_step.filter((x) => x.solution_id !== id) };
+}
+
 export const nextId = (rows: { id: number }[]) => rows.reduce((m, r) => Math.max(m, r.id), 0) + 1;
 export const newNoteId = () => `n-${Math.random().toString(36).slice(2, 10)}`;
 export const stamp = now;
